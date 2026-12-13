@@ -53,7 +53,12 @@ def test_straight_line_drift_penalties_are_configured():
         assert term.weight < 0.0
         assert term.params["command_name"] == "base_velocity"
         assert term.params["push_event_name"] == "push_robot"
-        assert term.params["command_threshold"] > 0.0
+        # Lateral drift is only defined while translating; yaw drift must also be held while walking
+        # in place or standing, where the policy otherwise turns freely on a zero command.
+        if name == "pen_straight_line_drift":
+            assert term.params["command_threshold"] > 0.0
+        else:
+            assert term.params["command_threshold"] < 0.0
         # The error is measured relative to the command, so the penalty must not be limited to
         # pure straight commands: those are rare in the sampled command space and left backward
         # travel effectively untrained.
@@ -85,14 +90,15 @@ def test_commanded_speed_tracking_is_configured():
     assert 0.0 < term.params["deadband"] < term.params["command_threshold"]
 
 
-def test_from_scratch_push_curriculum_caps_at_10k_level():
-    """From-scratch training needs a long unperturbed window and a cap at the 10k push level."""
+def test_from_scratch_push_curriculum_ramps_to_the_v12_cap():
+    """From-scratch training keeps an unperturbed window, then ramps the shove to 0.35 m/s by 8k."""
     cfg = RobinionVelocityEnvCfg()
     ramp = cfg.curriculum.push_velocity_ramp
 
-    assert ramp.params["start_step"] == 48 * 3000
-    assert ramp.params["end_step"] == 48 * 10000
-    assert ramp.params["final_range"] == {"x": (-0.2333, 0.2333), "y": (-0.2333, 0.2333)}
+    # The ramp is keyed on policy steps; 24 steps per iteration at the 50 Hz policy rate.
+    assert ramp.params["start_step"] == 24 * 2000
+    assert ramp.params["end_step"] == 24 * 8000
+    assert ramp.params["final_range"] == {"x": (-0.35, 0.35), "y": (-0.35, 0.35)}
 
 
 def test_push_recovery_cfg_uses_full_commands_and_recovery_gating():
@@ -109,7 +115,6 @@ def test_push_recovery_cfg_uses_full_commands_and_recovery_gating():
     for term_name in (
         "rew_stand_still",
         "rew_stand_init_pose",
-        "pen_base_position_drift",
         "pen_stand_feet_air",
         "pen_ankle_deviation",
         "pen_ankle_vel",
@@ -124,20 +129,13 @@ def test_push_recovery_cfg_uses_full_commands_and_recovery_gating():
 
 
 def test_base_position_drift_is_critic_only():
-    """The accumulated position penalty must be visible to the critic, not the actor."""
+    """The filtered position drift is a critic observation only; it is not rewarded or shown to the actor."""
     cfg = RobinionVelocityEnvCfg()
-    term = cfg.rewards.pen_base_position_drift
 
-    assert term.func is mdp.base_position_drift_l1
-    assert term.weight < 0.0
-    assert term.params["command_name"] == "base_velocity"
-    assert term.params["push_event_name"] == "push_robot"
-    assert term.params["deadband"] > 0.0
+    assert not hasattr(cfg.rewards, "pen_base_position_drift")
     assert cfg.commands.base_velocity.push_event_name == "push_robot"
     assert cfg.commands.base_velocity.position_filter_time_constant > 0.0
-
     assert "base_lin_pos" in cfg.observations.critic.__dict__
-    assert "base_ang_pos" in cfg.observations.critic.__dict__
     assert "base_lin_pos" not in cfg.observations.actor.__dict__
     assert "base_ang_pos" not in cfg.observations.actor.__dict__
 

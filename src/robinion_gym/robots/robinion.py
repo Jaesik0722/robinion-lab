@@ -24,8 +24,7 @@ HUMANOID_ASSETS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".
 #
 # BAM computes the firmware position loop, motor torque, and gearbox friction internally, so
 # stiffness and damping are not configured here. The armature (reflected rotor inertia) is still
-# a solver property and is set below from each fit, doubled for joints driven by two servos in
-# parallel.
+# a solver property and is set below from each fit.
 #
 # The fits' ``q_offset`` is a bench calibration offset and is not part of the servo model. Their
 # identified ``command_delay`` (2.46-3.08 ms) is mapped to the 1-3 physics-step lag configured
@@ -95,39 +94,6 @@ _XM430_M5_MOTOR, _XM430_ARMATURE = _load_bam_fit("xm430/m5.json")
 """XM430-W350 ``m5`` fit from ``bam-xseries/params/xm430/m5.json``."""
 
 
-def _parallel_servo_motor(motor: BamMotorCfg, count: int) -> BamMotorCfg:
-    """Combine ``count`` identical servos driving one joint.
-
-    Parallel servos share the command and speed, so their motor torques add. Using the same
-    ``kt`` with ``R / count`` doubles/quadruples the drive torque and back-EMF damping. The
-    Coulomb, Stribeck, and viscous friction budgets also add, while the load-dependent linear
-    terms already scale with the combined load and only the quadratic terms need dividing.
-    """
-    return BamMotorCfg(
-        model=motor.model,
-        kt=motor.kt,
-        resistance=motor.resistance / count,
-        error_gain=motor.error_gain,
-        max_pwm=motor.max_pwm,
-        # The drive current is the sum of the parallel servos' currents.
-        max_current=motor.max_current * count,
-        friction_base=motor.friction_base * count,
-        friction_viscous=motor.friction_viscous * count,
-        friction_stribeck=motor.friction_stribeck * count,
-        dtheta_stribeck=motor.dtheta_stribeck,
-        alpha=motor.alpha,
-        load_friction_motor=motor.load_friction_motor,
-        load_friction_external=motor.load_friction_external,
-        load_friction_motor_stribeck=motor.load_friction_motor_stribeck,
-        load_friction_external_stribeck=motor.load_friction_external_stribeck,
-        load_friction_motor_quad=motor.load_friction_motor_quad / count,
-        load_friction_external_quad=motor.load_friction_external_quad / count,
-    )
-
-
-_XH540_M5_DUAL_MOTOR = _parallel_servo_motor(_XH540_M5_MOTOR, 2)
-"""Two XH540-W270 servos driving one joint (front thighs and knees)."""
-
 #: Per-environment command latency and supply-voltage spread used for actuator domain randomization.
 #: The identified command delays are 2.46 ms (XH540), 2.75 ms (XM540), and 3.08 ms (XM430): 0.98, 1.10,
 #: and 1.23 physics steps at the task's 400 Hz rate. 1-3 steps covers the servo and bus jitter seen on
@@ -142,43 +108,35 @@ _BAM_VIN_RANGE = (14.0, 15.5)
 ##
 # Servo peak torque
 ##
-# The URDF takes each joint's effort limit from robinion_description/config/actuators.yaml, which maps
-# joints to a DYNAMIXEL model and to the number of servos driving them in parallel. The limits below
-# are that file's `effort` values at 14.8 V, multiplied by the servo count [N·m]:
+# Each leg is a 5-DOF double parallelogram driven by 6 servos, one per joint below [N·m at 14.8 V]:
 #   XM540-W270     12.9 -> hip yaw, torso, shoulders, elbow pitch
-#   XH540-W270     11.7 -> hip roll, front shins, ankles
-#   XH540-W270 x2  23.4 -> front thighs, knees (two servos per joint)
+#   XH540-W270     11.7 -> hip roll, front thigh (hip pitch), knee, ankle pitch, ankle roll
 #   XM430-W350      4.8 -> elbow yaw, head
-# The two parallel-link bars (back thigh, back shin) are not mapped to a servo in that file and are
-# passive on the real robot. The USD closes their parallelogram with loop joints, so they follow the
-# driven links and must not be commanded or driven here.
+# The loops tie the links so that ``knee_pitch = -front_thigh_pitch`` and
+# ``ankle_pitch = -front_shin_pitch``. The hip-pitch DOF is driven by two servos: one at the hip
+# (front thigh) and one at the knee joint, whose target the action term couples to the hip target.
+# The knee-bend DOF is driven by the ankle-pitch servo. The front shin and the back thigh/shin bars
+# carry no servo on the real robot and must not be commanded or driven here.
 #
 # The converted USD carries the URDF velocity limits, so Isaac Lab reads those automatically and
 # they are not repeated here. It does not expose the URDF effort limits (the PhysX drive max force
 # is unset, so the joint effort limit resolves to zero), so the effort limits are declared here.
 # BAM clips its computed motor torque to these same limits.
 
-_LEG_SINGLE_SERVO_JOINTS = [
+_LEG_XH540_JOINTS = [
     ".*_hip_roll_joint",
-    ".*_front_shin_pitch_joint",
+    ".*_front_thigh_pitch_joint",
+    ".*_knee_pitch_joint",
     ".*_ankle_pitch_joint",
     ".*_ankle_roll_joint",
 ]
-# The front thighs and knees are driven by two XH540-W270 servos each. They form their own group
-# with the combined motor so the native BAM drive produces twice the torque and damping.
-_LEG_DUAL_SERVO_JOINTS = [".*_front_thigh_pitch_joint", ".*_knee_pitch_joint"]
+_PASSIVE_LEG_JOINTS = [
+    ".*_front_shin_pitch_joint",
+    ".*_back_thigh_pitch_joint",
+    ".*_back_shin_pitch_joint",
+]
 
-_LEG_PEAK_TORQUE = {
-    ".*_hip_roll_joint": 11.7,
-    ".*_front_thigh_pitch_joint": 23.4,
-    ".*_knee_pitch_joint": 23.4,
-    ".*_front_shin_pitch_joint": 11.7,
-    ".*_ankle_pitch_joint": 11.7,
-    ".*_ankle_roll_joint": 11.7,
-}
-# Native actuator authoring resolves every key against the group's joints, so split the table.
-_LEG_SINGLE_PEAK_TORQUE = {name: _LEG_PEAK_TORQUE[name] for name in _LEG_SINGLE_SERVO_JOINTS}
-_LEG_DUAL_PEAK_TORQUE = {name: _LEG_PEAK_TORQUE[name] for name in _LEG_DUAL_SERVO_JOINTS}
+_LEG_XH540_PEAK_TORQUE = {name: 11.7 for name in _LEG_XH540_JOINTS}
 
 # Joints of one servo type share a BAM fit, so each type forms its own actuator group.
 _XM540_JOINTS = [
@@ -201,23 +159,9 @@ _XM430_PEAK_TORQUE = {name: 4.8 for name in _XM430_JOINTS}
 # Armature
 ##
 # Reflected rotor inertia identified with each motor fit: 0.0340, 0.0369, and 0.0088 kg·m^2 for the
-# XH540-W270, XM540-W270, and XM430-W350. The prior in config/actuators.yaml is 0.038 for all three
-# servo models, so the new fits are lighter, the 430 most of all. Joints driven by two servos in
-# parallel carry twice the single-servo value. It is added to the joint-space inertia to stabilize
-# the joint velocities.
-_DUAL_SERVO_ARMATURE = 2.0 * _XH540_ARMATURE
-
-_LEG_ARMATURE = {
-    ".*_hip_roll_joint": _XH540_ARMATURE,
-    ".*_front_thigh_pitch_joint": _DUAL_SERVO_ARMATURE,
-    ".*_knee_pitch_joint": _DUAL_SERVO_ARMATURE,
-    ".*_front_shin_pitch_joint": _XH540_ARMATURE,
-    ".*_ankle_pitch_joint": _XH540_ARMATURE,
-    ".*_ankle_roll_joint": _XH540_ARMATURE,
-}
-_LEG_SINGLE_ARMATURE = {name: _LEG_ARMATURE[name] for name in _LEG_SINGLE_SERVO_JOINTS}
-_LEG_DUAL_ARMATURE = {name: _LEG_ARMATURE[name] for name in _LEG_DUAL_SERVO_JOINTS}
-
+# XH540-W270, XM540-W270, and XM430-W350. It is added to the joint-space inertia to stabilize the
+# joint velocities. Every servo drives its own joint, so each joint carries one servo's armature.
+_LEG_XH540_ARMATURE_TABLE = {name: _XH540_ARMATURE for name in _LEG_XH540_JOINTS}
 _XM540_ARMATURE_TABLE = {name: _XM540_ARMATURE for name in _XM540_JOINTS}
 _XM430_ARMATURE_TABLE = {name: _XM430_ARMATURE for name in _XM430_JOINTS}
 
@@ -273,7 +217,7 @@ ROBINION_CFG = ArticulationCfg(
     soft_joint_pos_limit_factor=0.9,
     actuators={
         "legs": BamActuatorCfg(
-            joint_names_expr=_LEG_SINGLE_SERVO_JOINTS,
+            joint_names_expr=_LEG_XH540_JOINTS,
             motor=_XH540_M5_MOTOR,
             kp_fw=800.0,
             vin=14.8,
@@ -282,34 +226,20 @@ ROBINION_CFG = ArticulationCfg(
             max_delay=_BAM_MAX_DELAY,
             delay_hold_prob=_BAM_DELAY_HOLD_PROB,
             delay_update_period=_BAM_DELAY_UPDATE_PERIOD,
-            actuator_effort_limit=_LEG_SINGLE_PEAK_TORQUE,
-            joint_effort_limit=_LEG_SINGLE_PEAK_TORQUE,
-            armature=_LEG_SINGLE_ARMATURE,
+            actuator_effort_limit=_LEG_XH540_PEAK_TORQUE,
+            joint_effort_limit=_LEG_XH540_PEAK_TORQUE,
+            armature=_LEG_XH540_ARMATURE_TABLE,
         ),
-        "legs_dual_servo": BamActuatorCfg(
-            joint_names_expr=_LEG_DUAL_SERVO_JOINTS,
-            motor=_XH540_M5_DUAL_MOTOR,
-            kp_fw=800.0,
-            vin=14.8,
-            vin_range=_BAM_VIN_RANGE,
-            min_delay=_BAM_MIN_DELAY,
-            max_delay=_BAM_MAX_DELAY,
-            delay_hold_prob=_BAM_DELAY_HOLD_PROB,
-            delay_update_period=_BAM_DELAY_UPDATE_PERIOD,
-            actuator_effort_limit=_LEG_DUAL_PEAK_TORQUE,
-            joint_effort_limit=_LEG_DUAL_PEAK_TORQUE,
-            armature=_LEG_DUAL_ARMATURE,
-        ),
-        # The parallelogram bars are unactuated on the real robot. The loop joints in the USD hold
-        # them on the driven links, so they must not receive a position command or drive effort.
+        # The front shin and the parallelogram bars are unactuated on the real robot. The loop joints
+        # in the USD hold them on the driven links, so they must not receive a command or drive effort.
         "passive_bars": ImplicitActuatorCfg(
-            joint_names_expr=[".*_back_thigh_pitch_joint", ".*_back_shin_pitch_joint"],
+            joint_names_expr=_PASSIVE_LEG_JOINTS,
             stiffness=0.0,
             damping=0.0,
             # Zero stiffness/damping leaves these joints unactuated. The effort limits must still be
             # positive: MJWarp rejects a zero-width actuator force range when importing the model.
-            actuator_effort_limit=23.4,
-            joint_effort_limit=23.4,
+            actuator_effort_limit=11.7,
+            joint_effort_limit=11.7,
             armature=0.0,
         ),
         "xm540": BamActuatorCfg(

@@ -31,3 +31,17 @@ def leg_leg_contact(
     forces = sensor.data.normal_force_matrix_w_history.torch
     # forces: (num_envs, history, num_left_bodies, num_right_bodies, 3)
     return torch.any(torch.linalg.norm(forces, dim=-1) > threshold, dim=(1, 2, 3))
+
+
+def root_height_above_terrain_below(
+    env: ManagerBasedRLEnv,
+    minimum_height: float,
+    sensor_cfg: SceneEntityCfg,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """Terminate when the base is lower than ``minimum_height`` above the terrain under it."""
+    from .rewards import terrain_height_below
+
+    asset = env.scene[asset_cfg.name]
+    height = asset.data.root_pos_w.torch[:, 2] - terrain_height_below(env, sensor_cfg)
+    return height < minimum_height

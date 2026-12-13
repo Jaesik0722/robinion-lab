@@ -27,9 +27,7 @@ def _format_presets(preset_map: dict | None) -> str:
         PresetTarget.VISUALIZER: "visualizer",
         PresetTarget.DOMAIN: "domain",
     }
-    lines = [
-        f"{label}: {', '.join(preset_map[target])}" for target, label in labels.items() if preset_map.get(target)
-    ]
+    lines = [f"{label}: {', '.join(preset_map[target])}" for target, label in labels.items() if preset_map.get(target)]
     return "\n".join(lines) if lines else "(none)"
 
 

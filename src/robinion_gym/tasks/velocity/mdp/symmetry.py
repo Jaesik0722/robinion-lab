@@ -128,19 +128,25 @@ def _group_transform(
     group: str,
     term_names: tuple[str, ...],
     term_dims: tuple[tuple[int, ...], ...],
-    joint_names: tuple[str, ...],
+    joint_names: tuple[str, ...] | tuple[tuple[str, ...], ...],
     action_names: tuple[str, ...],
     device: str,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Column permutation and signs that mirror a concatenated observation group."""
+    """Column permutation and signs that mirror a concatenated observation group.
+
+    ``joint_names`` is either one joint vector shared by every joint term, or one joint vector per
+    term (in term order) when terms observe different joint subsets.
+    """
+    if joint_names and isinstance(joint_names[0], str):
+        joint_names = (joint_names,) * len(term_names)
     perm: list[int] = []
     sign: list[float] = []
     offset = 0
-    for name, dims in zip(term_names, term_dims, strict=True):
+    for name, dims, term_joints in zip(term_names, term_dims, joint_names, strict=True):
         dim = 1
         for size in dims:
             dim *= int(size)
-        term_perm, term_sign = _term_transform(name, dim, joint_names, action_names, device)
+        term_perm, term_sign = _term_transform(name, dim, term_joints, action_names, device)
         perm.extend((term_perm + offset).tolist())
         sign.extend(term_sign.tolist())
         offset += dim
@@ -148,6 +154,15 @@ def _group_transform(
         torch.tensor(perm, dtype=torch.long, device=device),
         torch.tensor(sign, dtype=torch.float, device=device),
     )
+
+
+def _term_joint_names(term_cfg, joint_names: tuple[str, ...]) -> tuple[str, ...]:
+    """Joint names a term observes: its resolved ``asset_cfg`` joint subset, else every joint."""
+    asset_cfg = term_cfg.params.get("asset_cfg") if term_cfg.params else None
+    joint_ids = getattr(asset_cfg, "joint_ids", slice(None))
+    if isinstance(joint_ids, slice):
+        return tuple(joint_names[joint_ids])
+    return tuple(joint_names[int(i)] for i in joint_ids)
 
 
 @torch.no_grad()
@@ -189,11 +204,15 @@ def compute_symmetric_states(
                     "expects one vector per group."
                 )
             term_dims = tuple(tuple(dims) for dims in observation_manager.group_obs_term_dim[group])
+            term_joint_names = tuple(
+                _term_joint_names(term_cfg, joint_names)
+                for term_cfg in observation_manager._group_obs_term_cfgs[group]
+            )
             perm, sign = _group_transform(
                 group,
                 tuple(observation_manager.active_terms[group]),
                 term_dims,
-                joint_names,
+                term_joint_names,
                 action_names,
                 str(obs[group].device),
             )

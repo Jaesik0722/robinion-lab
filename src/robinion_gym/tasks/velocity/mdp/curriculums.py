@@ -67,3 +67,22 @@ def push_velocity_range_ramp(
         "progress": alpha,
         "velocity_max": max(abs(bound) for bounds in velocity_range.values() for bound in bounds),
     }
+
+
+def terrain_levels_survival(env: ManagerBasedRLEnv, env_ids: Sequence[int]):
+    """Terrain curriculum keyed on survival rather than distance walked.
+
+    The distance-based curriculum never promotes standing or walk-in-place environments and never
+    demotes them either, so it mixes poorly with the stand/walk/walk-in-place command mix. Here an
+    environment that reached the episode time limit moves to a harder terrain row and one that
+    terminated early (fell) moves to an easier one.
+
+    Returns:
+        The mean terrain level, for logging.
+    """
+    import torch
+
+    terrain = env.scene.terrain
+    survived = env.termination_manager.time_outs[env_ids]
+    terrain.update_env_origins(env_ids, survived, ~survived)
+    return torch.mean(terrain.terrain_levels.float())

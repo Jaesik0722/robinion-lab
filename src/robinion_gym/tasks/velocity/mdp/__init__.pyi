@@ -4,6 +4,9 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 __all__ = [
+    # custom actions
+    "CoupledJointPositionAction",
+    "CoupledJointPositionActionCfg",
     # custom commands
     "GaitModeCommand",
     "GaitModeCommandCfg",
@@ -34,6 +37,14 @@ __all__ = [
     "stand_still_drift",
     "straight_line_drift",
     "straight_line_yaw_drift",
+    "heading_hold",
+    "joint_deviation_l1_turn_gated",
+    "joint_vel_l2_turn_gated",
+    "terrain_height_below",
+    "root_height_above_terrain_below",
+    "base_height_above_terrain",
+    "terrain_levels_survival",
+    "yaw_rate_error_l2",
     "commanded_speed_tracking",
     "base_position_drift_l1",
     "stand_init_pose_l1",
@@ -57,13 +68,14 @@ from isaaclab.envs.mdp import *  # noqa: F401, F403
 
 from isaaclab_tasks.core.velocity.mdp.rewards import *  # noqa: F401, F403
 
+from .actions import CoupledJointPositionAction, CoupledJointPositionActionCfg
 from .commands import (
     GaitModeCommand,
     GaitModeCommandCfg,
     UniformLevelVelocityCommand,
     UniformLevelVelocityCommandCfg,
 )
-from .curriculums import push_velocity_range_ramp
+from .curriculums import push_velocity_range_ramp, terrain_levels_survival
 from .events import (
     override_joint_pos_limits,
     push_robot_by_force,
@@ -71,7 +83,7 @@ from .events import (
     randomize_foot_contact,
     reset_non_finite_envs,
 )
-from .observations import base_ang_pos, base_lin_pos, gait_phase
+from .observations import base_ang_pos, base_height_above_terrain, base_lin_pos, gait_phase
 from .rewards import (
     arm_swing_gait,
     base_height_l1,
@@ -90,14 +102,19 @@ from .rewards import (
     feet_yaw_diff,
     feet_yaw_l1,
     feet_yaw_mean,
+    heading_hold,
     joint_deviation_l1_gated,
+    joint_deviation_l1_turn_gated,
     joint_deviation_l2,
     joint_pos_target_l2,
     joint_vel_l2_gated,
+    joint_vel_l2_turn_gated,
     stand_feet_air,
     stand_init_pose_l1,
     stand_still_drift,
     straight_line_drift,
     straight_line_yaw_drift,
+    terrain_height_below,
+    yaw_rate_error_l2,
 )
-from .terminations import leg_leg_contact
+from .terminations import leg_leg_contact, root_height_above_terrain_below

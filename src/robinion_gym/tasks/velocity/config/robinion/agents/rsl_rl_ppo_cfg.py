@@ -30,7 +30,8 @@ class CappedGaussianDistributionCfg(RslRlMLPModelCfg.GaussianDistributionCfg):
 
 @configclass
 class PPORunnerCfg(RslRlOnPolicyRunnerCfg):
-    num_steps_per_env = 48
+    # 24 policy steps = 0.48 s of experience per env per iteration at the 50 Hz policy rate.
+    num_steps_per_env = 24
     max_iterations = 20000
     save_interval = 100
     # Hard guardrail: clamp sampled actions before they reach the environment. Keep the

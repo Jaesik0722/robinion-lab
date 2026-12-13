@@ -50,15 +50,11 @@ ACTION_NAMES = (
     "left_hip_yaw_joint",
     "left_hip_roll_joint",
     "left_front_thigh_pitch_joint",
-    "left_knee_pitch_joint",
-    "left_front_shin_pitch_joint",
     "left_ankle_pitch_joint",
     "left_ankle_roll_joint",
     "right_hip_yaw_joint",
     "right_hip_roll_joint",
     "right_front_thigh_pitch_joint",
-    "right_knee_pitch_joint",
-    "right_front_shin_pitch_joint",
     "right_ankle_pitch_joint",
     "right_ankle_roll_joint",
     "torso_pitch_joint",
@@ -78,7 +74,11 @@ ACTOR_TERMS = (
     "last_action",
     "gait_mode",
 )
-ACTOR_TERM_DIMS = ((3,), (3,), (3,), (29,), (29,), (4,), (19,), (1,))
+ACTOR_TERM_DIMS = ((3,), (3,), (3,), (15,), (15,), (4,), (15,), (1,))
+# The actor observes only the policy joints; every other term ignores its joint vector.
+ACTOR_TERM_JOINTS = tuple(
+    ACTION_NAMES if name in ("joint_pos_rel", "joint_vel_rel") else JOINT_NAMES for name in ACTOR_TERMS
+)
 ACTOR_DIM = sum(dim[0] for dim in ACTOR_TERM_DIMS)
 
 CRITIC_TERMS = (
@@ -95,7 +95,7 @@ CRITIC_TERMS = (
     "base_lin_pos",
     "base_ang_pos",
 )
-CRITIC_TERM_DIMS = ((1,), (3,), (3,), (3,), (3,), (29,), (29,), (4,), (19,), (1,), (2,), (1,))
+CRITIC_TERM_DIMS = ((1,), (3,), (3,), (3,), (3,), (29,), (29,), (4,), (15,), (1,), (2,), (1,))
 CRITIC_DIM = sum(dim[0] for dim in CRITIC_TERM_DIMS)
 
 
@@ -167,7 +167,7 @@ def test_anchored_position_terms_mirror_as_expected():
 
 def test_actor_group_mirror_is_an_involution():
     values = torch.arange(ACTOR_DIM, dtype=torch.float)
-    perm, sign = symmetry._group_transform("actor", ACTOR_TERMS, ACTOR_TERM_DIMS, JOINT_NAMES, ACTION_NAMES, "cpu")
+    perm, sign = symmetry._group_transform("actor", ACTOR_TERMS, ACTOR_TERM_DIMS, ACTOR_TERM_JOINTS, ACTION_NAMES, "cpu")
     mirrored = values[perm] * sign
     assert torch.allclose(mirrored[perm] * sign, values)
 
@@ -192,10 +192,19 @@ def _fake_env() -> SimpleNamespace:
             assert name == "joint_pos"
             return ActionTerm()
 
+    joint_index = {name: i for i, name in enumerate(JOINT_NAMES)}
+    policy_joint_ids = [joint_index[name] for name in ACTION_NAMES]
+
+    def term_cfg(name: str) -> SimpleNamespace:
+        if name in ("joint_pos_rel", "joint_vel_rel"):
+            return SimpleNamespace(params={"asset_cfg": SimpleNamespace(joint_ids=policy_joint_ids)})
+        return SimpleNamespace(params={})
+
     class ObservationManager:
         group_obs_concatenate = {"actor": True}
         group_obs_term_dim = {"actor": ACTOR_TERM_DIMS}
         active_terms = {"actor": ACTOR_TERMS}
+        _group_obs_term_cfgs = {"actor": [term_cfg(name) for name in ACTOR_TERMS]}
 
     class Robot:
         joint_names = list(JOINT_NAMES)
@@ -218,7 +227,7 @@ def test_augmentation_handles_a_tensordict_batch():
     assert obs_aug.batch_size == torch.Size([8])
     assert torch.equal(obs_aug["actor"][:4], obs["actor"])
 
-    perm, sign = symmetry._group_transform("actor", ACTOR_TERMS, ACTOR_TERM_DIMS, JOINT_NAMES, ACTION_NAMES, "cpu")
+    perm, sign = symmetry._group_transform("actor", ACTOR_TERMS, ACTOR_TERM_DIMS, ACTOR_TERM_JOINTS, ACTION_NAMES, "cpu")
     assert torch.allclose(obs_aug["actor"][4:], obs["actor"][:, perm] * sign)
 
     actions_perm, actions_sign = symmetry._joint_transform(ACTION_NAMES, "cpu")

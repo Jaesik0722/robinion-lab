@@ -59,21 +59,21 @@ override-dependencies = [
 
 [tool.uv.sources]
 "better-actuator-models" = { path = "../bam-xseries", editable = true }
-"isaaclab" = { path = "../../IsaacLab/source/isaaclab", editable = true }
-"isaaclab-assets" = { path = "../../IsaacLab/source/isaaclab_assets", editable = true }
-"isaaclab-contrib" = { path = "../../IsaacLab/source/isaaclab_contrib", editable = true }
-"isaaclab-dev" = { path = "../../IsaacLab", editable = true }
-"isaaclab-experimental" = { path = "../../IsaacLab/source/isaaclab_experimental", editable = true }
-"isaaclab-mimic" = { path = "../../IsaacLab/source/isaaclab_mimic", editable = true }
-"isaaclab-newton" = { path = "../../IsaacLab/source/isaaclab_newton", editable = true }
-"isaaclab-ov" = { path = "../../IsaacLab/source/isaaclab_ov", editable = true }
-"isaaclab-physx" = { path = "../../IsaacLab/source/isaaclab_physx", editable = true }
-"isaaclab-ppisp" = { path = "../../IsaacLab/source/isaaclab_ppisp", editable = true }
-"isaaclab-rl" = { path = "../../IsaacLab/source/isaaclab_rl", editable = true }
-"isaaclab-tasks" = { path = "../../IsaacLab/source/isaaclab_tasks", editable = true }
-"isaaclab-tasks-experimental" = { path = "../../IsaacLab/source/isaaclab_tasks_experimental", editable = true }
-"isaaclab-teleop" = { path = "../../IsaacLab/source/isaaclab_teleop", editable = true }
-"isaaclab-visualizers" = { path = "../../IsaacLab/source/isaaclab_visualizers", editable = true }
+"isaaclab" = { path = "../IsaacLab/source/isaaclab", editable = true }
+"isaaclab-assets" = { path = "../IsaacLab/source/isaaclab_assets", editable = true }
+"isaaclab-contrib" = { path = "../IsaacLab/source/isaaclab_contrib", editable = true }
+"isaaclab-dev" = { path = "../IsaacLab", editable = true }
+"isaaclab-experimental" = { path = "../IsaacLab/source/isaaclab_experimental", editable = true }
+"isaaclab-mimic" = { path = "../IsaacLab/source/isaaclab_mimic", editable = true }
+"isaaclab-newton" = { path = "../IsaacLab/source/isaaclab_newton", editable = true }
+"isaaclab-ov" = { path = "../IsaacLab/source/isaaclab_ov", editable = true }
+"isaaclab-physx" = { path = "../IsaacLab/source/isaaclab_physx", editable = true }
+"isaaclab-ppisp" = { path = "../IsaacLab/source/isaaclab_ppisp", editable = true }
+"isaaclab-rl" = { path = "../IsaacLab/source/isaaclab_rl", editable = true }
+"isaaclab-tasks" = { path = "../IsaacLab/source/isaaclab_tasks", editable = true }
+"isaaclab-tasks-experimental" = { path = "../IsaacLab/source/isaaclab_tasks_experimental", editable = true }
+"isaaclab-teleop" = { path = "../IsaacLab/source/isaaclab_teleop", editable = true }
+"isaaclab-visualizers" = { path = "../IsaacLab/source/isaaclab_visualizers", editable = true }
 "omniverseclient" = { index = "pypi-public" }
 "ovphysx" = { index = "pypi-public" }
 "ovrtx" = { index = "pypi-public" }
@@ -130,20 +130,20 @@ exclude = ["**/__pycache__", "**/logs", ".git", ".venv", ".vscode"]
 # listed explicitly (each contains a package directory of the same name).
 extraPaths = [
     "src",
-    "../../IsaacLab/source/isaaclab",
-    "../../IsaacLab/source/isaaclab_assets",
-    "../../IsaacLab/source/isaaclab_contrib",
-    "../../IsaacLab/source/isaaclab_experimental",
-    "../../IsaacLab/source/isaaclab_mimic",
-    "../../IsaacLab/source/isaaclab_newton",
-    "../../IsaacLab/source/isaaclab_ov",
-    "../../IsaacLab/source/isaaclab_physx",
-    "../../IsaacLab/source/isaaclab_ppisp",
-    "../../IsaacLab/source/isaaclab_rl",
-    "../../IsaacLab/source/isaaclab_tasks",
-    "../../IsaacLab/source/isaaclab_tasks_experimental",
-    "../../IsaacLab/source/isaaclab_teleop",
-    "../../IsaacLab/source/isaaclab_visualizers",
+    "../IsaacLab/source/isaaclab",
+    "../IsaacLab/source/isaaclab_assets",
+    "../IsaacLab/source/isaaclab_contrib",
+    "../IsaacLab/source/isaaclab_experimental",
+    "../IsaacLab/source/isaaclab_mimic",
+    "../IsaacLab/source/isaaclab_newton",
+    "../IsaacLab/source/isaaclab_ov",
+    "../IsaacLab/source/isaaclab_physx",
+    "../IsaacLab/source/isaaclab_ppisp",
+    "../IsaacLab/source/isaaclab_rl",
+    "../IsaacLab/source/isaaclab_tasks",
+    "../IsaacLab/source/isaaclab_tasks_experimental",
+    "../IsaacLab/source/isaaclab_teleop",
+    "../IsaacLab/source/isaaclab_visualizers",
 ]
 # Use the project's uv venv for third-party imports (torch, etc.). Pylance / basedpyright
 # run in this project should resolve the editable Isaac Lab packages via extraPaths above.

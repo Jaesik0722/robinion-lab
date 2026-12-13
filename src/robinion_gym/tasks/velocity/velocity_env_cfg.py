@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import math
+import os
 
 import isaaclab.sim as sim_utils
 from isaaclab.assets import ArticulationCfg, AssetBaseCfg
@@ -19,15 +20,18 @@ from isaaclab.managers import RewardTermCfg as RewTerm
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.managers import TerminationTermCfg as DoneTerm
 from isaaclab.scene import InteractiveSceneCfg
-from isaaclab.sensors import ContactSensorCfg
+from isaaclab.sensors import ContactSensorCfg, RayCasterCfg, patterns
 from isaaclab.sim.spawners.materials import RigidBodyMaterialBaseCfg
+from isaaclab.terrains import TerrainGeneratorCfg, TerrainImporterCfg
+from isaaclab.terrains import height_field as hf
 from isaaclab.utils import configclass
 from isaaclab.utils.noise import UniformNoiseCfg as Unoise
-from isaaclab_newton.physics import MJWarpSolverCfg, NewtonCfg
+from isaaclab_newton.physics import MJWarpSolverCfg, NewtonCfg, NewtonCollisionPipelineCfg
 
 from isaaclab_tasks.utils import PresetCfg
 
 from robinion_gym.robots import ROBINION_CFG
+from robinion_gym.robots.robinion import HUMANOID_ASSETS_DIR
 
 from . import mdp
 
@@ -83,6 +87,9 @@ class RobinionVelocitySceneCfg(InteractiveSceneCfg):
     # robot
     robot: ArticulationCfg = ROBINION_CFG
 
+    # Downward ray-caster under the base; only the rough-terrain variant sets it.
+    height_scanner: RayCasterCfg | None = None
+
     # lights
     dome_light = AssetBaseCfg(
         prim_path="/World/DomeLight",
@@ -115,20 +122,53 @@ class RobinionVelocitySceneCfg(InteractiveSceneCfg):
 ##
 
 
+# Joints the policy commands and observes, in a fixed order shared with the real-robot controller.
+# Each leg has 5 DOF: hip yaw, hip roll, hip pitch (front thigh), knee bend (driven by the ankle-pitch
+# servo through the shin parallelogram) and ankle roll. The knee-joint servo assists hip pitch; its
+# target is coupled to the hip target by the action term. Head and elbows hold their default pose.
+POLICY_JOINT_NAMES = [
+    "left_hip_yaw_joint",
+    "left_hip_roll_joint",
+    "left_front_thigh_pitch_joint",
+    "left_ankle_pitch_joint",
+    "left_ankle_roll_joint",
+    "right_hip_yaw_joint",
+    "right_hip_roll_joint",
+    "right_front_thigh_pitch_joint",
+    "right_ankle_pitch_joint",
+    "right_ankle_roll_joint",
+    "torso_pitch_joint",
+    "left_shoulder_pitch_joint",
+    "left_shoulder_roll_joint",
+    "right_shoulder_pitch_joint",
+    "right_shoulder_roll_joint",
+]
+
+# Servo-driven joints whose targets follow a policy joint: knee_pitch = -front_thigh_pitch.
+COUPLED_JOINTS = {
+    "left_knee_pitch_joint": ("left_front_thigh_pitch_joint", -1.0),
+    "right_knee_pitch_joint": ("right_front_thigh_pitch_joint", -1.0),
+}
+
+
 @configclass
 class ActionsCfg:
     """Action specifications for the MDP."""
 
-    joint_pos = mdp.JointPositionActionCfg(
+    joint_pos = mdp.CoupledJointPositionActionCfg(
         asset_name="robot",
-        joint_names=[
-            "^(?!head)(?!.*_back_thigh_pitch_joint)(?!.*_back_shin_pitch_joint)(?!.*_elbow_.*_joint).*"
-        ],
+        joint_names=POLICY_JOINT_NAMES,
+        preserve_order=True,
+        followers=COUPLED_JOINTS,
         # Full normalized action range is 1.2 rad. The policy needs this range for
         # balance-recovery steps; the std cap and floor keep exploration from running away,
         # so the clip is a guardrail rather than the primary gait constraint.
         scale=1.0,
         use_default_offset=True,
+        # Low-pass the joint targets (cutoff ~7 Hz at 50 Hz). Without it the 50 Hz policy learned
+        # a 25 Hz step-to-step chatter while standing that the servos follow and that shakes the
+        # body. The real-robot controller must apply the same filter.
+        filter_alpha=0.6,
     )
 
 
@@ -168,7 +208,7 @@ class CommandsCfg:
             lin_vel_x=(-0.3, 0.4), lin_vel_y=(-0.15, 0.15), ang_vel_z=(-0.25, 0.25)
         ),
         limit_ranges=mdp.UniformLevelVelocityCommandCfg.Ranges(
-            lin_vel_x=(-0.6, 0.8), lin_vel_y=(-0.3, 0.3), ang_vel_z=(-0.5, 0.5)
+            lin_vel_x=(-0.8, 0.8), lin_vel_y=(-0.3, 0.3), ang_vel_z=(-0.625, 0.625)
         ),
     )
 
@@ -190,11 +230,17 @@ class ObservationsCfg:
         velocity_commands = ObsTerm(
             func=mdp.generated_commands, params={"command_name": "base_velocity"}
         )
+        # Only servo joints the policy commands: the passive front shin and bars have no encoder.
         joint_pos_rel = ObsTerm(
-            func=mdp.joint_pos_rel, noise=Unoise(n_min=-0.05, n_max=0.05)
+            func=mdp.joint_pos_rel,
+            params={"asset_cfg": SceneEntityCfg("robot", joint_names=POLICY_JOINT_NAMES, preserve_order=True)},
+            noise=Unoise(n_min=-0.05, n_max=0.05),
         )
         joint_vel_rel = ObsTerm(
-            func=mdp.joint_vel_rel, scale=0.1, noise=Unoise(n_min=-0.1, n_max=0.1)
+            func=mdp.joint_vel_rel,
+            params={"asset_cfg": SceneEntityCfg("robot", joint_names=POLICY_JOINT_NAMES, preserve_order=True)},
+            scale=0.1,
+            noise=Unoise(n_min=-0.1, n_max=0.1),
         )
         gait_phase = ObsTerm(
             func=mdp.gait_phase, params={"period": 0.4, "offset": [0.0, 0.5]}
@@ -244,8 +290,8 @@ class ObservationsCfg:
 # 0.2 s push is about 9 N. Note that play_control's manual push defaults to 2.5 * mass = 0.5 m/s
 # (about 20 N); pass --push-force 9 to reproduce the training shove.
 _PUSH_VELOCITY_RANGE: dict[str, tuple[float, float]] = {
-    "x": (-0.2333, 0.2333),
-    "y": (-0.2333, 0.2333),
+    "x": (-0.35, 0.35),
+    "y": (-0.35, 0.35),
 }
 
 
@@ -413,14 +459,43 @@ class RewardsCfg:
         },
     )
 
+    # Unlike the lateral drift term, the yaw drift term also covers walk-in-place and standing
+    # commands (threshold below zero keeps it always active). Gated off below 0.05, nothing but the
+    # broad yaw tracking kernel held the heading while walking in place, and the policy turned up to
+    # ~170 deg in 20 s on a zero command. The commanded yaw rate is still subtracted, so commanded
+    # turns are not charged.
     pen_straight_line_yaw_drift = RewTerm(
         func=mdp.straight_line_yaw_drift,
-        weight=-2.0,
+        weight=-3.0,
         params={
             "command_name": "base_velocity",
             "asset_cfg": SceneEntityCfg("robot"),
             "time_constant": 1.0,
-            "command_threshold": 0.05,
+            "command_threshold": -1.0,
+            "push_event_name": "push_robot",
+        },
+    )
+    # The policy twisted the hip yaw joints back and forth every step while walking straight or in
+    # place (v11: 2-3 deg std, up to 8 deg). Straight and in-place walking need no hip yaw, so hold
+    # it at the default pose unless a turn is commanded; the gate fades out by 0.3 rad/s of
+    # commanded yaw rate so turns keep the hip yaw they need.
+    pen_hip_yaw_deviation = RewTerm(
+        func=mdp.joint_deviation_l1_turn_gated,
+        weight=-3.0,
+        params={
+            "command_name": "base_velocity",
+            "asset_cfg": SceneEntityCfg("robot", joint_names=".*_hip_yaw_joint"),
+            "turn_rate_scale": 0.3,
+            "push_event_name": "push_robot",
+        },
+    )
+    pen_hip_yaw_vel = RewTerm(
+        func=mdp.joint_vel_l2_turn_gated,
+        weight=-0.1,
+        params={
+            "command_name": "base_velocity",
+            "asset_cfg": SceneEntityCfg("robot", joint_names=".*_hip_yaw_joint"),
+            "turn_rate_scale": 0.3,
             "push_event_name": "push_robot",
         },
     )
@@ -521,13 +596,19 @@ class RewardsCfg:
         },
     )
 
+    # Swing-foot lift of the sole (v0.6). The foot link origin sits ~5.5 cm above the sole when the
+    # foot is planted, so it is subtracted and ``min_height`` reads directly as the lift. Before
+    # v0.6 the target was 0.075 m on the origin (~2 cm of lift) with std 0.05, which barely paid
+    # for a shortfall; v0.4/v0.5 lift 1.4-2.2 cm. With std 0.001 a swing foot 1 cm short costs
+    # ~10% of the term and 2 cm short ~33%.
     rew_feet_clearance = RewTerm(
         func=mdp.feet_clearance,
         weight=4.0,
         params={
             "asset_cfg": SceneEntityCfg("robot", body_names=".*foot.*"),
-            "min_height": 0.075,
-            "std": 0.05,
+            "min_height": 0.035,
+            "height_offset": 0.055,
+            "std": 0.001,
             "tanh_mult": 2.0,
             "gait_command_name": "gait_mode",
         },
@@ -557,7 +638,8 @@ class RewardsCfg:
     )
     pen_lin_z = RewTerm(func=mdp.lin_vel_z_l2, weight=-2.0)
     pen_ang_xy = RewTerm(func=mdp.ang_vel_xy_l2, weight=-0.5)
-    pen_action_rate = RewTerm(func=mdp.action_rate_l2, weight=-0.25)
+    # Raised from -0.25 (tuned for 200 Hz): at 50 Hz each step-to-step change reaches the servos.
+    pen_action_rate = RewTerm(func=mdp.action_rate_l2, weight=-1.0)
     pen_joint_vel = RewTerm(
         func=mdp.joint_vel_l2,
         weight=-0.0001,
@@ -573,7 +655,7 @@ class RewardsCfg:
         weight=-4.0,
         params={
             "asset_cfg": SceneEntityCfg(
-                "robot", joint_names=[".*_ankle_pitch_joint", ".*_ankle_roll_joint"]
+                "robot", joint_names=[".*_ankle_roll_joint"]
             ),
             "push_event_name": "push_robot",
         },
@@ -583,7 +665,7 @@ class RewardsCfg:
         weight=-0.01,
         params={
             "asset_cfg": SceneEntityCfg(
-                "robot", joint_names=[".*_ankle_pitch_joint", ".*_ankle_roll_joint"]
+                "robot", joint_names=[".*_ankle_roll_joint"]
             ),
             "push_event_name": "push_robot",
         },
@@ -704,23 +786,24 @@ class CurriculumCfg:
     """Curriculum terms for the MDP."""
 
     # Stage the push disturbance: the full shove arrives before a from-scratch policy can recover
-    # from it (every episode then ends at its first push), so start with no shove and ramp slowly
-    # to the capped range. The ramp is keyed on environment steps: 48 steps = 1 iteration, so
-    # 144000 steps is ~3000 iterations of unperturbed gait learning and 480000 steps is ~10000
-    # iterations to reach the capped shove. That cap is the strength the latest run had at
-    # iteration 10000, so the first 10000 iterations reproduce the push trajectory that still
-    # walked; the remaining ~10000 iterations hold there instead of growing to the shove that
-    # broke survival. Progress is logged under "Curriculum/push_velocity_ramp".
+    # from it (every episode then ends at its first push), so start with no shove and ramp to the
+    # capped range. The ramp is keyed on environment (policy) steps: 24 steps = 1 iteration at the
+    # 50 Hz policy rate, so 48000 steps is ~2000 iterations of unperturbed gait learning and
+    # 192000 steps is ~8000 iterations to reach the cap. v12 raised the cap from 0.23 to 0.35 m/s
+    # (about 1.5x) for a sturdier gait; earlier runs lost survival at much stronger shoves.
+    # Progress is logged under "Curriculum/push_velocity_ramp".
     push_velocity_ramp = CurrTerm(
         func=mdp.push_velocity_range_ramp,
         params={
             "event_name": "push_robot",
             "initial_range": {"x": (-0.0, 0.0), "y": (-0.0, 0.0)},
             "final_range": dict(_PUSH_VELOCITY_RANGE),
-            "start_step": 144000,
-            "end_step": 480000,
+            "start_step": 48000,
+            "end_step": 192000,
         },
     )
+    # Terrain row curriculum; only the rough-terrain variant sets it.
+    terrain_levels: CurrTerm | None = None
 
 
 ##
@@ -747,7 +830,9 @@ class RobinionVelocityEnvCfg(ManagerBasedRLEnvCfg):
     # Post initialization
     def __post_init__(self) -> None:
         """Post initialization."""
-        self.decimation = 2
+        # 400 Hz physics, 50 Hz policy. The low policy rate keeps the real loop latency (bus read,
+        # inference, bus write) and OS jitter a small fraction of the control period for sim2real.
+        self.decimation = 8
         self.episode_length_s = 30
         # viewer settings
         self.viewer.eye = (8.0, 0.0, 5.0)
@@ -795,6 +880,36 @@ class RobinionFullRangeEnvCfg(RobinionVelocityEnvCfg):
         cmd.initial_level = 1.0
 
 
+# Policy joints with the torso locked: the same order as POLICY_JOINT_NAMES without torso pitch.
+TORSO_FIXED_POLICY_JOINT_NAMES = [name for name in POLICY_JOINT_NAMES if name != "torso_pitch_joint"]
+
+
+@configclass
+class RobinionTorsoFixedEnvCfg(RobinionVelocityEnvCfg):
+    """Base task with the torso pitch joint locked at its default pose (v0.7).
+
+    The policy no longer commands or observes torso pitch, so it has 14 joints instead of 15. The
+    joint's position limits are narrowed to +/-0.001 rad around the default at startup, which makes the
+    upper body rigid on the lower body, and its servo keeps holding the default target. The torso
+    deviation penalty is dropped because the joint cannot move. The real robot must hold the torso
+    servo at 0 rad (or lock it mechanically) and send the policy the same 14-joint vectors.
+    """
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        self.actions.joint_pos.joint_names = TORSO_FIXED_POLICY_JOINT_NAMES
+        actor = self.observations.actor
+        for term in (actor.joint_pos_rel, actor.joint_vel_rel):
+            term.params["asset_cfg"] = SceneEntityCfg(
+                "robot", joint_names=TORSO_FIXED_POLICY_JOINT_NAMES, preserve_order=True
+            )
+        self.rewards.pen_joint_deviation_torso = None
+        self.events.lock_torso = EventTerm(
+            func=mdp.override_joint_pos_limits,
+            mode="startup",
+            params={"asset_cfg": SceneEntityCfg("robot", joint_names="torso_pitch_joint"), "limit": 1.0e-3},
+        )
+
 @configclass
 class RobinionWalkInPlaceEnvCfg(RobinionVelocityEnvCfg):
     """Zero-velocity specialization of the merged task.
@@ -840,3 +955,117 @@ class RobinionPushRecoveryEnvCfg(RobinionVelocityEnvCfg):
             "x": (-0.5, 0.5),
             "y": (-0.5, 0.5),
         }
+
+
+@configclass
+class RobinionRoughEnvCfg(RobinionVelocityEnvCfg):
+    """Velocity task on uneven ground with the real foot shape (v12).
+
+    * Terrain: Isaac Lab height-field generator, 10 difficulty rows x 16 columns of 6 m tiles:
+      flat, random rough ground with 1, 2 and 3 cm bumps (separate columns, because the random
+      uniform terrain ignores the difficulty), and pyramid slopes up and down whose angle grows with
+      the row up to 15 degrees. An environment that survives its episode moves one row up and one
+      that falls moves one row down.
+    * Contacts: Newton's own collision pipeline instead of MuJoCo's. MuJoCo contacts against a
+      height field or terrain mesh ejected the robot and collapsed training; Newton's pipeline is
+      stable on both and was also faster.
+    * Feet: the URDF foot mesh (convex hull) collides instead of the flat sole box of the training
+      asset (``assets/robonionv2_meshfeet.usda``); every other link keeps its box.
+
+    The base height reward, the swing-foot clearance reward, the height termination, and the
+    critic's base height are measured above the terrain from a downward ray-caster under the base.
+    The actor observations are unchanged, so the policy deploys without a height scan.
+    """
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        max_slope = math.tan(math.radians(15.0))
+        self.scene.ground = TerrainImporterCfg(
+            prim_path="/World/ground",
+            terrain_type="generator",
+            terrain_generator=TerrainGeneratorCfg(
+                size=(6.0, 6.0),
+                border_width=10.0,
+                num_rows=10,
+                num_cols=16,
+                horizontal_scale=0.05,
+                vertical_scale=0.005,
+                slope_threshold=None,
+                use_cache=False,
+                curriculum=True,
+                sub_terrains={
+                    "flat": hf.HfPyramidSlopedTerrainCfg(proportion=0.125, slope_range=(0.0, 0.0), platform_width=1.0),
+                    "rough_1cm": hf.HfRandomUniformTerrainCfg(
+                        proportion=0.125, noise_range=(0.0, 0.01), noise_step=0.005, downsampled_scale=0.15
+                    ),
+                    "rough_2cm": hf.HfRandomUniformTerrainCfg(
+                        proportion=0.125, noise_range=(0.0, 0.02), noise_step=0.005, downsampled_scale=0.15
+                    ),
+                    "rough_3cm": hf.HfRandomUniformTerrainCfg(
+                        proportion=0.125, noise_range=(0.0, 0.03), noise_step=0.005, downsampled_scale=0.15
+                    ),
+                    "slope_up": hf.HfPyramidSlopedTerrainCfg(
+                        proportion=0.25, slope_range=(0.0, max_slope), platform_width=1.0
+                    ),
+                    "slope_down": hf.HfInvertedPyramidSlopedTerrainCfg(
+                        proportion=0.25, slope_range=(0.0, max_slope), platform_width=1.0
+                    ),
+                },
+            ),
+            max_init_terrain_level=2,
+            collision_group=-1,
+            physics_material=RigidBodyMaterialBaseCfg(static_friction=0.3, dynamic_friction=0.3, restitution=0.0),
+            debug_vis=False,
+        )
+        self.scene.robot.spawn.usd_path = os.path.join(HUMANOID_ASSETS_DIR, "robonionv2_meshfeet.usda")
+        # Feet on bumps and slope seams make more contacts than on the plane; the flat-ground
+        # buffers (32 contacts, 128 constraint rows per world) overflowed on uneven ground.
+        self.sim.physics = RobinionPhysicsCfg()
+        for physics in (self.sim.physics.newton_mjwarp, self.sim.physics.default):
+            physics.solver_cfg.nconmax = 128
+            physics.solver_cfg.njmax = 512
+            physics.solver_cfg.use_mujoco_contacts = False
+            physics.collision_cfg = NewtonCollisionPipelineCfg()
+        self.scene.height_scanner = RayCasterCfg(
+            prim_path="{ENV_REGEX_NS}/Robot/Geometry/base_link/lower_body_link",
+            offset=RayCasterCfg.OffsetCfg(pos=(0.0, 0.0, 2.0)),
+            ray_alignment="yaw",
+            pattern_cfg=patterns.GridPatternCfg(resolution=0.1, size=[0.6, 0.6]),
+            debug_vis=False,
+            mesh_prim_paths=["/World/ground"],
+            global_world_only=True,
+            update_period=self.decimation * self.sim.dt,
+        )
+        scanner = SceneEntityCfg("height_scanner")
+        self.rewards.pen_base_height.params["sensor_cfg"] = scanner
+        self.rewards.rew_feet_clearance.params["sensor_cfg"] = scanner
+        self.terminations.term_height = DoneTerm(
+            func=mdp.root_height_above_terrain_below,
+            params={"minimum_height": 0.3, "sensor_cfg": scanner},
+        )
+        self.observations.critic.base_height = ObsTerm(
+            func=mdp.base_height_above_terrain, params={"sensor_cfg": scanner}
+        )
+        self.curriculum.terrain_levels = CurrTerm(func=mdp.terrain_levels_survival)
+        # Spawn on the flat platform at the centre of each terrain tile.
+        self.events.reset_all.params["pose_range"]["x"] = (-0.1, 0.1)
+        self.events.reset_all.params["pose_range"]["y"] = (-0.1, 0.1)
+
+
+@configclass
+class RobinionRoughFinetuneEnvCfg(RobinionRoughEnvCfg):
+    """Rough-terrain task for fine-tuning a policy that already walks on flat ground (v12-ft).
+
+    Training v12 from scratch on the rough terrain converged to stepping in place: the robot
+    survived and climbed the terrain levels but moved at ~0.06 m/s for a 0.6 m/s command. Starting
+    from the flat-ground v11 policy keeps its walking gait. v11 was trained with pushes up to
+    0.233 m/s, so the push ramp starts there and reaches the v12 cap of 0.35 m/s within the first
+    2,000 iterations instead of waiting 2,000 iterations and ramping over 6,000.
+    """
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        ramp = self.curriculum.push_velocity_ramp.params
+        ramp["initial_range"] = {"x": (-0.2333, 0.2333), "y": (-0.2333, 0.2333)}
+        ramp["start_step"] = 0
+        ramp["end_step"] = 24 * 2000

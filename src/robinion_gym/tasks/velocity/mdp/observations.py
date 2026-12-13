@@ -79,3 +79,11 @@ def gait_phase(
         out.append(torch.sin(p * torch.pi * 2.0))
         out.append(torch.cos(p * torch.pi * 2.0))
     return torch.stack(out, dim=-1)
+
+
+def base_height_above_terrain(env: ManagerBasedRLEnv, sensor_cfg, asset_cfg=None) -> torch.Tensor:
+    """Base height above the mean terrain height under the base. Shape is ``(num_envs, 1)``."""
+    from .rewards import terrain_height_below
+
+    asset = env.scene["robot" if asset_cfg is None else asset_cfg.name]
+    return (asset.data.root_pos_w.torch[:, 2] - terrain_height_below(env, sensor_cfg)).unsqueeze(-1)

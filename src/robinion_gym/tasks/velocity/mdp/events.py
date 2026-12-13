@@ -9,10 +9,8 @@ from typing import TYPE_CHECKING
 
 import torch
 import warp as wp
-from newton import ModelFlags
 
 from isaaclab.actuators import BamActuatorCfg
-from isaaclab.actuators.newton import read_group_parameter, write_group_parameter
 from isaaclab.managers import ManagerTermBase, SceneEntityCfg
 from isaaclab.markers import VisualizationMarkers
 from isaaclab.markers.config import RED_ARROW_X_MARKER_CFG
@@ -121,8 +119,8 @@ def override_joint_pos_limits(
     if asset_cfg is None:
         asset_cfg = SceneEntityCfg("robot")
     asset = env.scene[asset_cfg.name]
-    # resolve indices
-    if isinstance(env_ids, slice):
+    # resolve indices; startup events pass None for all environments
+    if env_ids is None or isinstance(env_ids, slice):
         env_ids = torch.arange(asset.num_instances, device=asset.device)
     else:
         env_ids = torch.as_tensor(env_ids, device=asset.device)
@@ -229,6 +227,10 @@ class randomize_foot_contact(ManagerTermBase):
         self._kd[env_rows, shape_idx] = stiffness_damping
         self._ke[env_rows, shape_idx] = torch.square(stiffness_damping / (2.0 * damping_ratio))
 
+        # Imported here, not at module top: ``newton`` loads its own pip USD (``pxr``), which must not
+        # load before Isaac Sim starts Kit with Kit's USD. The task config imports this module early.
+        from newton import ModelFlags
+
         self._newton_manager.add_model_change(ModelFlags.SHAPE_PROPERTIES)
 
 
@@ -252,6 +254,10 @@ class randomize_bam_actuator(ManagerTermBase):
 
     def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv):
         super().__init__(cfg, env)
+        # Imported here, not at module top: ``newton`` loads its own pip USD (``pxr``), which must not
+        # load before Isaac Sim starts Kit with Kit's USD. The task config imports this module early.
+        from isaaclab.actuators.newton import read_group_parameter
+
         asset_cfg: SceneEntityCfg = cfg.params["asset_cfg"]
         self.asset: Articulation = env.scene[asset_cfg.name]
         self._groups: list[tuple[str, torch.Tensor, torch.Tensor, torch.Tensor]] = []
@@ -281,6 +287,8 @@ class randomize_bam_actuator(ManagerTermBase):
         num_envs = len(range(env.num_envs)[env_ids]) if isinstance(env_ids, slice) else len(env_ids)
         if num_envs == 0:
             return
+
+        from isaaclab.actuators.newton import write_group_parameter  # lazy; see __init__
 
         device = env.device
         for name, kp_nominal, effort_nominal, friction_nominal in self._groups:

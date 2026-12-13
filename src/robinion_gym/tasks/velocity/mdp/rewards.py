@@ -36,6 +36,39 @@ def _gait_mode_mask(env: ManagerBasedRLEnv, command_name: str | None) -> torch.T
     return (env.command_manager.get_command(command_name)[:, 0] > 0.5).float()
 
 
+def terrain_height_below(env: ManagerBasedRLEnv, sensor_cfg: SceneEntityCfg | None) -> torch.Tensor | None:
+    """Mean terrain height under the base from a downward ray-caster, or ``None`` without a sensor.
+
+    Rays that missed the terrain are ignored. Shape is ``(num_envs,)``.
+    """
+    if sensor_cfg is None:
+        return None
+    hits_z = env.scene.sensors[sensor_cfg.name].data.ray_hits_w.torch[..., 2]
+    finite = torch.isfinite(hits_z)
+    total = torch.where(finite, hits_z, torch.zeros_like(hits_z)).sum(dim=1)
+    return total / finite.sum(dim=1).clamp(min=1)
+
+
+def terrain_height_at(env: ManagerBasedRLEnv, sensor_cfg: SceneEntityCfg, points_xy: torch.Tensor) -> torch.Tensor:
+    """Terrain height at each query point, taken from the nearest ray hit of a downward ray-caster.
+
+    Args:
+        env: The environment instance.
+        sensor_cfg: The ray-caster whose hits sample the terrain around the robot.
+        points_xy: Query points in the world frame. Shape is ``(num_envs, num_points, 2)``.
+
+    Returns:
+        Terrain height at each point. Shape is ``(num_envs, num_points)``.
+    """
+    hits = env.scene.sensors[sensor_cfg.name].data.ray_hits_w.torch
+    finite = torch.isfinite(hits[..., 2])
+    hits_xy = torch.where(finite.unsqueeze(-1), hits[..., :2], torch.full_like(hits[..., :2], 1.0e6))
+    distance = torch.cdist(points_xy, hits_xy)
+    nearest = distance.argmin(dim=-1)
+    hits_z = torch.where(finite, hits[..., 2], torch.zeros_like(hits[..., 2]))
+    return torch.gather(hits_z, 1, nearest)
+
+
 def joint_pos_target_l2(
     env: ManagerBasedRLEnv, target: float, asset_cfg: SceneEntityCfg
 ) -> torch.Tensor:
@@ -137,6 +170,7 @@ def base_height_l1(
     env: ManagerBasedRLEnv,
     target_height: float,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    sensor_cfg: SceneEntityCfg | None = None,
 ) -> torch.Tensor:
     """Penalize base height deviation from ``target_height`` with an L1 (absolute) kernel.
 
@@ -145,7 +179,12 @@ def base_height_l1(
     as large ones, which keeps the base height tightly tracked.
     """
     asset: Articulation = env.scene[asset_cfg.name]
-    return torch.abs(asset.data.root_pos_w.torch[:, 2] - target_height)
+    height = asset.data.root_pos_w.torch[:, 2]
+    ground = terrain_height_below(env, sensor_cfg)
+    if ground is not None:
+        # On uneven terrain the height is measured above the terrain under the base.
+        height = height - ground
+    return torch.abs(height - target_height)
 
 
 def base_rp_l1(
@@ -355,6 +394,126 @@ class straight_line_yaw_drift(_FilteredTrackingError):
 
     def _drift_error(self, command: torch.Tensor) -> torch.Tensor:
         return self._asset.data.root_ang_vel_b.torch[:, 2] - command[:, 2]
+
+
+def joint_deviation_l1_turn_gated(
+    env: ManagerBasedRLEnv,
+    command_name: str,
+    asset_cfg: SceneEntityCfg,
+    turn_rate_scale: float,
+    push_event_name: str | None = None,
+) -> torch.Tensor:
+    """Penalize joint deviation from the default pose unless a turn is commanded.
+
+    Meant for the hip yaw joints: walking straight or in place needs no hip yaw, but the policy
+    otherwise twists them back and forth every step. The penalty fades out linearly with the
+    commanded yaw rate and is zero once ``|yaw rate| >= turn_rate_scale``, so turning keeps the
+    hip yaw it needs. It is off while the robot is being pushed, to allow a recovery step.
+    """
+    asset: Articulation = env.scene[asset_cfg.name]
+    deviation = (
+        asset.data.joint_pos.torch[:, asset_cfg.joint_ids]
+        - asset.data.default_joint_pos.torch[:, asset_cfg.joint_ids]
+    )
+    value = torch.sum(torch.abs(deviation), dim=1)
+    return value * _turn_gate(env, command_name, turn_rate_scale, push_event_name)
+
+
+def joint_vel_l2_turn_gated(
+    env: ManagerBasedRLEnv,
+    command_name: str,
+    asset_cfg: SceneEntityCfg,
+    turn_rate_scale: float,
+    push_event_name: str | None = None,
+) -> torch.Tensor:
+    """Penalize joint velocity unless a turn is commanded (see :func:`joint_deviation_l1_turn_gated`)."""
+    asset: Articulation = env.scene[asset_cfg.name]
+    value = torch.sum(torch.square(asset.data.joint_vel.torch[:, asset_cfg.joint_ids]), dim=1)
+    return value * _turn_gate(env, command_name, turn_rate_scale, push_event_name)
+
+
+def _turn_gate(
+    env: ManagerBasedRLEnv, command_name: str, turn_rate_scale: float, push_event_name: str | None
+) -> torch.Tensor:
+    """One without a turn command, fading linearly to zero at ``turn_rate_scale``; zero while pushed."""
+    yaw_rate = env.command_manager.get_command(command_name)[:, 2]
+    gate = torch.clamp(1.0 - torch.abs(yaw_rate) / turn_rate_scale, min=0.0)
+    if push_event_name is not None:
+        gate = gate * (~push_recovery_mask(env, push_event_name)).float()
+    return gate
+
+
+class heading_hold(ManagerTermBase):
+    """Reward keeping the base heading on a reference integrated from the commanded yaw rate.
+
+    The yaw-rate terms see a slow turn only as a tiny rate (90 deg in 20 s is 0.08 rad/s), which the
+    broad tracking kernel and the filtered drift penalty barely charge, so the policy can turn
+    freely while walking in place or slowly curve while walking straight. This term measures the
+    accumulated heading error instead: the reference starts at the measured heading on reset,
+    advances by the commanded yaw rate every step, and the reward is a Gaussian kernel on the
+    wrapped difference. Without a turn command the reference stays fixed, so any accumulated turn
+    costs reward, whether walking in place, standing, or translating.
+
+    While the robot is being pushed, the reference follows the measured heading, so a turn caused
+    by the shove is neither charged nor has to be undone afterwards.
+
+    Args:
+        command_name: Name of the command term providing the velocity command.
+        asset_cfg: The articulation whose heading is tracked.
+        std: Standard deviation (rad) of the Gaussian kernel on the heading error.
+        push_event_name: Optional push event whose recovery mask re-anchors the reference.
+    """
+
+    def __init__(self, cfg: RewardTermCfg, env: ManagerBasedEnv):
+        super().__init__(cfg, env)
+        self._asset: Articulation = env.scene[cfg.params["asset_cfg"].name]
+        self._reference = torch.zeros(env.num_envs, device=env.device)
+        self._initialized = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+
+    def __call__(
+        self,
+        env: ManagerBasedRLEnv,
+        command_name: str,
+        asset_cfg: SceneEntityCfg,
+        std: float = 0.1,
+        push_event_name: str | None = None,
+    ) -> torch.Tensor:
+        heading = self._asset.data.heading_w.torch
+        command = env.command_manager.get_command(command_name)
+        # The command applied during the step that just ended moved the reference forward.
+        advanced = wrap_to_pi(self._reference + command[:, 2] * env.step_dt)
+        anchor = ~self._initialized
+        if push_event_name is not None:
+            anchor = anchor | push_recovery_mask(env, push_event_name)
+        self._reference = torch.where(anchor, heading, advanced)
+        self._initialized[:] = True
+        error = wrap_to_pi(heading - self._reference)
+        return torch.exp(-torch.square(error) / std**2)
+
+    def reset(self, env_ids: Sequence[int] | None = None) -> None:
+        super().reset(env_ids)
+        env_ids = slice(None) if env_ids is None else env_ids
+        self._initialized[env_ids] = False
+
+
+def yaw_rate_error_l2(
+    env: ManagerBasedRLEnv,
+    command_name: str,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    push_event_name: str | None = None,
+) -> torch.Tensor:
+    """Penalize the instantaneous yaw-rate error, the per-step twist of the base.
+
+    The filtered yaw-drift terms average the yaw rate over about a second, which cancels the base
+    twisting left and right with every step. This unfiltered squared error charges that twist. A
+    commanded turn is subtracted, and the term is off while the robot is being pushed.
+    """
+    asset: Articulation = env.scene[asset_cfg.name]
+    command = env.command_manager.get_command(command_name)
+    value = torch.square(asset.data.root_ang_vel_b.torch[:, 2] - command[:, 2])
+    if push_event_name is not None:
+        value = value * (~push_recovery_mask(env, push_event_name)).float()
+    return value
 
 
 class commanded_speed_tracking(ManagerTermBase):
@@ -751,8 +910,13 @@ def feet_clearance(
     tanh_mult: float,
     command_name: str | None = None,
     gait_command_name: str | None = None,
+    sensor_cfg: SceneEntityCfg | None = None,
+    height_offset: float = 0.0,
 ) -> torch.Tensor:
     """Reward the swinging feet for clearing at least ``min_height`` off the ground.
+
+    The foot height is the foot link origin minus ``height_offset``. Set ``height_offset`` to the
+    origin's height above the sole when the foot is planted, so ``min_height`` is the sole's lift.
 
     Only the shortfall below ``min_height`` is penalized, and only while the foot moves
     horizontally, so a swinging foot is free to lift higher than the minimum and a planted foot is
@@ -760,7 +924,11 @@ def feet_clearance(
     binary gait command, so a robot can walk in place while its velocity command is zero.
     """
     asset: Articulation = env.scene[asset_cfg.name]
-    foot_z = asset.data.body_pos_w.torch[:, asset_cfg.body_ids, 2]
+    foot_z = asset.data.body_pos_w.torch[:, asset_cfg.body_ids, 2] - height_offset
+    if sensor_cfg is not None:
+        # On uneven terrain the clearance is measured above the terrain under each foot.
+        foot_xy = asset.data.body_pos_w.torch[:, asset_cfg.body_ids, :2]
+        foot_z = foot_z - terrain_height_at(env, sensor_cfg, foot_xy)
     foot_z_shortfall = torch.square(torch.clamp(min_height - foot_z, min=0.0))
     foot_velocity_tanh = torch.tanh(
         tanh_mult
