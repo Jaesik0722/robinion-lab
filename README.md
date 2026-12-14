@@ -43,6 +43,21 @@ Requires Linux x86_64, Python 3.12 and an NVIDIA driver `>= 595.58`.
 | `RobinionGym-Velocity-Robinion-Rough-Finetune` | Rough terrain, fine-tuned from a flat-ground policy |
 | `RobinionGym-WalkInPlace-Robinion` | Zero-velocity variant |
 
+## Trained policies
+
+| File | Task | Description |
+| --- | --- | --- |
+| `models/robinion-v0.6.pt` | `RobinionGym-Velocity-Robinion` | Flat ground, 3.5 cm swing-foot lift, 15 joints |
+| `models/robinion-v0.7.pt` | `RobinionGym-Velocity-Robinion-TorsoFixed` | v0.6 with the torso locked, 14 joints |
+
+Both are final RSL-RL checkpoints (iteration 11999, optimizer state included, so training can resume
+from them). They are stored with Git LFS: run `git lfs pull` if the files are only a few hundred bytes.
+Always play a checkpoint with its own task; the two policies have different input and output sizes.
+
+```bash
+uv run python scripts/play_control.py --checkpoint models/robinion-v0.6.pt
+```
+
 ## v0.7: torso locked
 
 v0.7 is the main task with `torso_pitch_joint` held at 0 rad. Its position limits are narrowed to
@@ -55,13 +70,13 @@ dropped. Everything else is the v0.6 configuration (flat ground, 3.5 cm swing-fo
 HEADLESS=1 uv run isaaclab train --rl_library rsl_rl --task RobinionGym-Velocity-Robinion-TorsoFixed \
     --num_envs 4096 --run_name v0.7-torso-fixed --max_iterations 12000
 
-# Drive it with keyboard or gamepad
+# Drive the trained v0.7 policy with keyboard or gamepad
 uv run python scripts/play_control.py --task RobinionGym-Velocity-Robinion-TorsoFixed \
-    --checkpoint logs/rsl_rl/robinion_velocity/<run>/model_11999.pt
+    --checkpoint models/robinion-v0.7.pt
 
 # Push and command-tracking sweeps (CSV in logs/eval/)
 HEADLESS=1 uv run python scripts/eval_robustness.py --task RobinionGym-Velocity-Robinion-TorsoFixed \
-    --checkpoint logs/rsl_rl/robinion_velocity/<run>/model_11999.pt --out logs/eval/v0.7
+    --checkpoint models/robinion-v0.7.pt --out logs/eval/v0.7
 ```
 
 On the real robot, hold the torso servo at 0 rad (or lock it mechanically) and send the policy the

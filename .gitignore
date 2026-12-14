@@ -17,4 +17,6 @@ wandb/
 pyrightconfig.json
 .tools/
 imgui.ini
-models/
+models/*
+!models/robinion-v0.6.pt
+!models/robinion-v0.7.pt
