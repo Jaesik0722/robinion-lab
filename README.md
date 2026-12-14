@@ -21,7 +21,21 @@ The project expects these sibling checkouts:
 Isaac Lab is the upstream `isaac-sim/IsaacLab` repository at commit `9860e2bd`, which ships the
 native Newton BAM actuators.
 
-USD assets are stored with Git LFS; run `git lfs install && git lfs pull` after cloning.
+## Getting the code (Git LFS)
+
+The robot USD assets and the trained policies (`models/*.pt`) are stored with
+[Git LFS](https://git-lfs.com). Install Git LFS **before cloning**, and the files are downloaded
+automatically by `git clone` and `git pull`:
+
+```bash
+sudo apt install git-lfs      # once per machine
+git lfs install               # once per user
+git clone https://github.com/Jaesik0722/robinion-lab.git
+```
+
+If you cloned without Git LFS, the `.usd` and `.pt` files are small text pointers (about 130 bytes)
+and loading them fails. Install Git LFS as above, then run `git lfs pull` inside the repository.
+"Download ZIP" on GitHub does not contain the real files either, so clone the repository instead.
 
 ## Setup
 
@@ -51,7 +65,7 @@ Requires Linux x86_64, Python 3.12 and an NVIDIA driver `>= 595.58`.
 | `models/robinion-v0.7.pt` | `RobinionGym-Velocity-Robinion-TorsoFixed` | v0.6 with the torso locked, 14 joints |
 
 Both are final RSL-RL checkpoints (iteration 11999, optimizer state included, so training can resume
-from them). They are stored with Git LFS: run `git lfs pull` if the files are only a few hundred bytes.
+from them). They are stored with Git LFS (see [Getting the code](#getting-the-code-git-lfs)).
 Always play a checkpoint with its own task; the two policies have different input and output sizes.
 
 ```bash
